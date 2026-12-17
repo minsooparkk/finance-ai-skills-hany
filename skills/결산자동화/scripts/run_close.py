@@ -2,12 +2,15 @@
 """결산 엔진 드라이버 — 워크북 + 더존 업로드 2종 생성 + 앵커 출력.
 
 사용:
-  python run_close.py <raw_dir> <out_dir> <기간라벨> [profile_module]
+  python run_close.py <raw_dir> <out_dir> <기간라벨> <profile_module>
+
+기준표(profile_module)는 꼭 준다. 연습은 profile_sample 을 명시한다(가상 회사).
+통장 계정 라벨이 엔진이 처리하지 않는 이름(빈칸 포함)이면 분개 전에 멈춘다(close_engine.check_bank_labels).
 """
 import sys, os, importlib
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment
-from close_engine import Engine, to_int
+from close_engine import Engine, to_int, bank_label_kind, require_profile, run_engine
 import build_workbook as BW
 
 WON = '#,##0'
@@ -163,11 +166,13 @@ def unclassified_list(eng, path):
 
 # ================================================================= main
 def main():
+    usage = "python run_close.py <raw_dir> <out_dir> <기간라벨> <profile_module>"
+    if len(sys.argv) < 4:
+        raise SystemExit(f"사용: {usage}")
     raw, out, period = sys.argv[1], sys.argv[2], sys.argv[3]
-    pmod = sys.argv[4] if len(sys.argv) > 4 else "profile_sample"
-    P = importlib.import_module(pmod)
+    P = require_profile(sys.argv, 4, usage)
     os.makedirs(out, exist_ok=True)
-    eng = Engine(raw, period, P).run()
+    eng = run_engine(raw, period, P)
     wbpath = os.path.join(out, f"결산확정_{period}.xlsx")
     BW.build(eng, wbpath, period)
     g = upload_general(eng, os.path.join(out, f"일반전표_업로드_더존_{period}.xlsx"))
@@ -195,12 +200,16 @@ def main():
     print(f"카드공제세액  {eng.card_deduct:>15,}")
     print(f"일반전표 차={g[0]:,} 대={g[1]:,} (일치 {g[0]==g[1]})")
     print(f"매입매출 공급={s[0]:,} 세액={s[1]:,}")
-    # 강의안 2-8: 분개 건수와 미분류 건수의 합이 전체와 맞아야 한다
+    # 강의안 2-8: 분개 건수와 미분류 건수의 합이 전체와 맞아야 한다.
+    # 규칙 건수는 엔진이 실제로 처리하는 라벨만 센다(예전에는 미분류가 아닌 라벨을 모두 규칙으로 셌다)
     n통장 = len(eng.bank)
-    n규칙 = sum(1 for r in eng.bank if r[6] and r[6] != "미분류")
-    if n규칙 + n미 != n통장:
+    kinds = [bank_label_kind(r, eng.P) for r in eng.bank]
+    n분개, n다른 = kinds.count("분개"), kinds.count("다른원천")
+    n규칙 = n분개 + n다른
+    if n규칙 + n미 != n통장 or kinds.count("미분류") != n미:
         raise SystemExit(f"통장 {n통장:,}건 ≠ 규칙 {n규칙:,} + 미분류 {n미:,} — 빠진 거래가 있다")
-    print(f"통장 {n통장:,}건 = 규칙 {n규칙:,} + 미분류 {n미:,} (합계 일치)")
+    print(f"통장 {n통장:,}건 = 규칙 {n규칙:,}(통장 분개 {n분개:,} · 다른 원천이 처리 {n다른:,}) "
+          f"+ 미분류 {n미:,} (합계 일치)")
     if eng.party_miss:
         print(f"거래처 미해소 {len(eng.party_miss)}건: {', '.join(sorted(eng.party_miss))}")
     print(f"산출물: {out}")
