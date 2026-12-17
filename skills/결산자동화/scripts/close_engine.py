@@ -23,6 +23,99 @@ from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 # 2026-10-16 에 임차보증금을 232 에서 962 로 옮겼다. 962 는 업로드 양식 시트에 없어 회사 화면에서 확인한다
 기타비유동자산 = frozenset({962})
 
+# ---------------------------------------------------------------- 통장 라벨
+# 통장 '계정 라벨'(7열, r[6]) 가운데 엔진이 통장 행으로 분개하는 것. 아래 STEP 함수가 r[6] 를 이 이름과
+# 비교한다(collect · pay_card · insurance4 · bank_simple · prior_vat · pay_ap). 새 STEP 이 r[6] 를 보면 여기도 더한다.
+# 이 밖의 라벨은 엔진이 분개 없이 지나쳐서 통장 순증감이 조용히 틀린다. 그래서 check_bank_labels 가 멈춘다
+분개라벨 = {
+    "매출채권회수": "외상매출금 회수",
+    "신용카드대금": "카드 미지급금 결제",
+    "4대보험": "예수금 상계와 회사부담분",
+    "보험료": "보험료",
+    "세금과공과": "세금과공과금",
+    "이자비용": "이자비용",
+    "이자수익": "이자수익",
+    "부가세납부": "전기 미지급세금 납부",
+}
+# '매입' 은 적요에 이 말이 든 행만 외상매입금 결제(pay_ap)로 분개한다. 나머지 매입 행은
+# 세금계산서의 경비 미지급금 지급 전표(pay_expenses)가 보통예금을 닫는다
+상품매입_적요 = "상품매입대금"
+# 통장 행은 분개하지 않지만 다른 원천이 같은 돈을 분개하는 라벨. 기준표 BANK_SKIP 에 회사별로 더한다
+다른원천라벨 = {"급여": "급여대장의 실지급 전표(payroll)"}
+
+
+class 라벨오류(ValueError):
+    """통장에 엔진이 처리하지 않는 계정 라벨이 있다. 그대로 돌리면 그 행이 분개 없이 빠진다."""
+
+
+def bank_label_kind(r, P):
+    """통장 행 하나가 엔진에서 어떻게 처리되는지. '분개' · '다른원천' · '미분류' · None(처리 안 됨)."""
+    lab = r[6] if len(r) > 6 else None
+    if not isinstance(lab, str) or not lab:
+        return None
+    if lab == "미분류":
+        return "미분류" if getattr(P, "미분류_계정", None) else None
+    if lab in (getattr(P, "은행라벨_규칙", {}) or {}) or lab in 분개라벨:
+        return "분개"
+    if lab == "매입":
+        return "분개" if 상품매입_적요 in str(r[4]) else "다른원천"
+    if lab in 다른원천라벨 or lab in set(getattr(P, "BANK_SKIP", ()) or ()):
+        return "다른원천"
+    return None
+
+
+def usable_labels(P):
+    """쓸 수 있는 통장 라벨 목록(오류 안내용)."""
+    out = list(분개라벨) + ["매입"] + list(다른원천라벨)
+    out += [k for k in (getattr(P, "은행라벨_규칙", {}) or {}) if k not in out]
+    out += sorted(k for k in (getattr(P, "BANK_SKIP", ()) or ()) if k not in out)
+    if getattr(P, "미분류_계정", None):
+        out.append("미분류")
+    return out
+
+
+def check_bank_labels(bank, P, rowno=None):
+    """엔진이 처리하지 않는 라벨(빈칸 포함)이 있으면 라벨오류. rowno(r) 는 엑셀 줄 번호를 준다."""
+    bad = [r for r in bank if bank_label_kind(r, P) is None]
+    if not bad:
+        return
+    def where(r):
+        n = rowno(r) if rowno else None
+        lab = r[6] if len(r) > 6 else None
+        shown = "(빈칸)" if lab in (None, "") else repr(lab)
+        return f"{n}행 {shown}" if n else f"{str(r[0])[:10]} {shown}"
+    head = [where(r) for r in bad[:20]]
+    more = f" 외 {len(bad) - 20}건" if len(bad) > 20 else ""
+    hint = ""
+    if any((r[6] if len(r) > 6 else None) == "미분류" for r in bad):
+        hint = " '미분류' 를 쓰려면 기준표에 미분류_계정(가계정)이 있어야 한다."
+    raise 라벨오류(
+        f"은행거래내역에 엔진이 처리하지 않는 계정 라벨이 {len(bad)}건 있다(그대로 돌리면 분개 없이 빠진다): "
+        f"{', '.join(head)}{more}. 쓸 수 있는 라벨: {', '.join(usable_labels(P))}. "
+        f"규칙에 걸리지 않는 거래는 '미분류' 로 두고, 회사 규칙이면 기준표 은행라벨_규칙에 넣는다.{hint}")
+
+
+def require_profile(argv, idx, usage):
+    """기준표 인자가 없으면 멈춘다. 예전에는 가상 회사(profile_sample)로 조용히 돌았다."""
+    if len(argv) <= idx:
+        raise SystemExit(
+            f"회사 기준표를 지정하라: {usage}\n"
+            "실제 회사는 그 회사 기준표 모듈을 준다. 연습은 profile_sample 을 명시한다(가상 회사다).")
+    pmod = argv[idx]
+    P = importlib.import_module(pmod)
+    if pmod == "profile_sample":
+        print(f"[주의] 가상 회사 기준표 profile_sample({getattr(P, '회사명', '')})로 돈다. 연습용이다. "
+              "실제 회사 결산에는 쓰지 않는다")
+    return P
+
+
+def run_engine(raw, period, P):
+    """CLI 용. 라벨오류는 줄 끝 오류 메시지로 멈춘다."""
+    try:
+        return Engine(raw, period, P).run()
+    except 라벨오류 as e:
+        raise SystemExit(f"[멈춤] {e}")
+
 # ---------------------------------------------------------------- 유틸
 def find(raw_dir, key):
     hits = glob.glob(os.path.join(raw_dir, f"*{key}*.xlsx"))
@@ -122,7 +215,12 @@ class Engine:
     def _load(self):
         self.opening = rows(find(self.raw, "전기이월분개장"))
         self.tax = rows(find(self.raw, "세금계산서"))[1:]
-        self.bank = rows(find(self.raw, "은행거래내역"))[1:]
+        braw = rows(find(self.raw, "은행거래내역"))
+        # 선택 열은 이름으로 찾는다(예: '사유'). 자리로 잡으면 잔액 같은 다른 열을 사유로 읽는다
+        self.bank_header = [str(c).strip() if c is not None else "" for c in (braw[0] if braw else ())]
+        # 엑셀 줄 번호. 라벨 오류를 몇 행인지로 알리려고 둔다. 걸러도 행 객체는 그대로라 id 로 찾는다
+        self._bank_rowno = {id(r): i for i, r in enumerate(braw, start=1)}
+        self.bank = braw[1:]
         self.card = rows(find(self.raw, "카드승인내역"))[1:]
         self.pay = rows(find(self.raw, "급여대장"))[1:]
         for r in rows(find(self.raw, "거래처마스터"))[1:]:
@@ -365,15 +463,20 @@ class Engine:
         self.unclassified_rows = []
         if not acct:
             return
+        # 통장에 '사유' 열(선택)이 있으면 행마다 그 값을 쓴다. 없거나 비면 기본 문장이다
+        hdr = getattr(self, "bank_header", [])
+        ri = hdr.index("사유") if "사유" in hdr else None
         by = OrderedDict()
         for r in self.bank:
             if r[6] != "미분류":
                 continue
             side = "입금" if to_int(r[2]) else "출금"
             amt = to_int(r[2]) or to_int(r[3])
+            why = r[ri] if ri is not None and ri < len(r) else None
+            why = str(why).strip() if why not in (None, "") else ""
             self.unclassified_rows.append(
                 [str(r[0])[:10], r[1], side, amt, r[4],
-                 "전기에 없던 거래이고 적요가 성격을 설명하지 않는다"])
+                 why or "전기에 없던 거래이고 적요가 성격을 설명하지 않는다"])
             by.setdefault((mm(r[0]), side), 0)
             by[(mm(r[0]), side)] += amt
         for (m, side), amt in sorted(by.items()):
@@ -706,7 +809,12 @@ class Engine:
                                       if l["code"] == 261 and "법인세" in str(l["desc"])))
 
     # =========================================================== 전체 실행
+    def bank_rowno(self, r):
+        return getattr(self, "_bank_rowno", {}).get(id(r))
+
     def run(self):
+        # 모르는 라벨이 있으면 분개 전에 멈춘다. 그대로 두면 그 행이 조용히 빠진다
+        check_bank_labels(self.bank, self.P, self.bank_rowno)
         self.carry_forward(); self.sales(); self.channel_sales()
         self.purchases(); self.pay_expenses(); self.pay_ap(); self.settlement_deductions()
         self.collect(); self.cards(); self.pay_card(); self.payroll()

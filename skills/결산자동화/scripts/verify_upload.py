@@ -10,6 +10,8 @@
 
 거래처마스터를 안 주면 <산출폴더>/raw/거래처마스터.xlsx 를 찾는다. 있으면 전표의 거래처코드가
 그 마스터에 실제로 있는지까지 본다. 더존이 제일 자주 반려하는 것이 미등록 거래처다.
+마스터 '비고' 열에 '임시' 가 든 코드(원본에 코드가 없어 만든 코드)를 전표가 쓰면 FAIL 이 아니라
+'확인 필요: 임시 거래처 코드 N개' 로 알린다.
 
 계정코드는 references/위하고_계정과목.csv(위하고 매입매출 업로드 양식의 계정과목 시트)와 맞춘다.
 """
@@ -145,6 +147,7 @@ def main():
 
     # 거래처코드가 마스터에 실제로 있나. 더존은 미등록 거래처 한 곳에 파일 전체를 반려한다
     master = None
+    임시코드 = set()
     cand = sys.argv[4] if len(sys.argv) > 4 else os.path.join(out, "raw", "거래처마스터.xlsx")
     if os.path.isdir(cand):
         for n in ("거래처마스터.xlsx", "partners.xlsx"):
@@ -156,7 +159,17 @@ def main():
         mit = mws.iter_rows(values_only=True)
         mh = [str(c).strip() for c in next(mit)]
         mi = mh.index("더존거래처코드") if "더존거래처코드" in mh else mh.index("거래처코드")
-        master = {str(r[mi]).strip() for r in mit if r[mi] not in (None, "")}
+        # 임시 코드 약속: 거래처마스터 '비고' 열에 '임시' 가 들어 있으면 더존에 아직 없는 코드다.
+        # 코드 값을 바꾸는 약속(앞자리 규칙)은 더존 숫자 코드 검사와 부딪혀 열 하나로 표시한다
+        bi = mh.index("비고") if "비고" in mh else None
+        master = set()
+        for r in mit:
+            if mi >= len(r) or r[mi] in (None, ""):
+                continue
+            c = str(r[mi]).strip()
+            master.add(c)
+            if bi is not None and bi < len(r) and "임시" in str(r[bi] or ""):
+                임시코드.add(c)
     if master:
         본적없는코드 = {}
         for i, r in enumerate(G, start=2):
@@ -283,6 +296,19 @@ def main():
             warn(f"거래처라벨 '{k}' 을 거래처마스터에서 찾지 못했다(계정 {v}) "
                  f"— 거래처마스터 등록이나 프로파일 거래처별칭으로 채울 수 있다")
 
+    # ── 4) 임시 거래처 코드. 마스터에 있으니 위 검사는 통과하지만 더존에는 없는 코드일 수 있다.
+    # 반려(FAIL)가 아니라 확인이다. 더존 등록 코드와 대조해 바꾼 뒤 올린다
+    임시사용 = {}
+    for r in G:
+        if r[5] not in (None, "") and str(r[5]).strip() in 임시코드:
+            임시사용.setdefault(str(r[5]).strip(), r[6])
+    for r in S:
+        if r[6] not in (None, "") and str(r[6]).strip() in 임시코드:
+            임시사용.setdefault(str(r[6]).strip(), r[9])
+    if 임시사용:
+        warn(f"확인 필요: 임시 거래처 코드 {len(임시사용)}개(더존 등록 코드와 대조 후 올릴 것): "
+             + ", ".join(f"{c} '{n}'" for c, n in sorted(임시사용.items())))
+
     # ── 리포트
     print("=== 더존 업로드 사전검증 ===")
     print(f"  일반전표 {len(G)}행 · 매입매출전표 {len(S)}행")
@@ -312,6 +338,7 @@ def main():
                "채권채무_거래처코드": [ccfill, cctot],
                "사업자번호": [bizfill, len(S)],
                "미등록거래처_검사": bool(master),
+               "임시거래처코드": sorted(임시사용),
                "계정코드_대조": {"검사": bool(coa),
                               "이름만다름": {str(c): n for c, n in sorted(이름만다름.items())},
                               "마스터밖": sorted(마스터밖)}},

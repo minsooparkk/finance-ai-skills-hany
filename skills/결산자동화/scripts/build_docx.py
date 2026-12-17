@@ -8,13 +8,13 @@
 회사별 특수 항목은 이 스크립트를 복제해 편집한다. 여기 기본값은 예시푸드마켓 예시.
 
 사용:
-  python build_docx.py <raw_dir> <out_dir> <기간라벨> [profile_module]
+  python build_docx.py <raw_dir> <out_dir> <기간라벨> <profile_module>   # 기준표는 꼭 준다
 """
 import io, sys, os, importlib
 from docx import Document
 from docx.shared import Pt, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from close_engine import Engine
+from close_engine import Engine, require_profile, run_engine
 import review_items
 
 def shade(cell, hex_):
@@ -214,11 +214,13 @@ def build(eng, out_path, period):
     doc.save(out_path)
 
 def main():
+    usage = "python build_docx.py <raw_dir> <out_dir> <기간라벨> <profile_module>"
+    if len(sys.argv) < 4:
+        raise SystemExit(f"사용: {usage}")
     raw, out, period = sys.argv[1], sys.argv[2], sys.argv[3]
-    pmod = sys.argv[4] if len(sys.argv) > 4 else "profile_sample"
-    P = importlib.import_module(pmod)
+    P = require_profile(sys.argv, 4, usage)
     os.makedirs(out, exist_ok=True)
-    eng = Engine(raw, period, P).run()
+    eng = run_engine(raw, period, P)
     path = os.path.join(out, f"확인사항_{period}.docx")
     build(eng, path, period)
     print("확인사항 생성:", path)

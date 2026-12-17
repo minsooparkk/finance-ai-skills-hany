@@ -9,7 +9,7 @@ AI 의견은 숫자를 바꾸지 않는다. 회계사가 받아들인 것만 프
 숫자가 바뀐다. 확신도가 높아도 확인 대상에서 빠지지 않는다.
 
 사용:
-  python review_items.py <raw_dir> <out_dir> <기간라벨> [profile_module]   # 항목 내보내기
+  python review_items.py <raw_dir> <out_dir> <기간라벨> <profile_module>   # 항목 내보내기(기준표는 꼭 준다)
   python review_items.py --check <out_dir> <기간라벨>                       # AI 의견 형식 점검
 """
 import sys, os, io, json, hashlib, importlib
@@ -146,10 +146,13 @@ def main():
         print(f"AI 의견 {len(ops)}/{len(d['항목'])}건 · 판단보류 {보류}건 · 형식 오류 {len(errs)}건")
         sys.exit(1 if errs else 0)
 
-    from close_engine import Engine
+    from close_engine import require_profile, run_engine
+    usage = "python review_items.py <raw_dir> <out_dir> <기간라벨> <profile_module>"
+    if len(sys.argv) < 4:
+        raise SystemExit(f"사용: {usage}")
     raw, out, period = sys.argv[1], sys.argv[2], sys.argv[3]
-    P = importlib.import_module(sys.argv[4] if len(sys.argv) > 4 else "profile_sample")
-    eng = Engine(raw, period, P).run()
+    P = require_profile(sys.argv, 4, usage)
+    eng = run_engine(raw, period, P)
     items = collect(eng, out, period)
     fp = os.path.join(out, f"_확인항목_{period}.json")
     json.dump({"회사": P.회사명, "기간": period, "참고": 참고자료(P), "항목": items},
